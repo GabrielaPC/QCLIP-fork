@@ -51,6 +51,8 @@ def main():
 
     if provider_name == "IonQ":
         backend_manager = IonQBackendManager(config, qlimit)
+    elif provider_name == "IQM":
+        backend_manager = IQMBackendManager(config, qlimit)
     else:
         backend_manager = ProviderBackendManager(config, qlimit)
 
@@ -62,37 +64,24 @@ def main():
     log_phase("Executing Emulator Engine Pipeline")
     if provider_name == "IonQ":
         provider = IonQProviderManager(config, backend_manager.backend)
+    elif provider_name == "IQM":
+        provider = IQMProviderManager(config, backend_manager.backend)
     else:
         provider = ProviderManager(config, backend_manager.backend)
 
     max_nq = max(qc.num_qubits for qc in pos_circs + neg_circs)
     nq_out = config['embedding_qubits']
-    provider.shot_estimation(nq_out, max_nq - nq_out, resolution=config['emulate']['resolution'])
-    print(f" Simulating quantum states across {len(pos_circs)} pairs with {provider.shots} shot resolution")
+    if config['emulate'].get("shots", 0) == 0:
+        provider.shot_estimation(nq_out, max_nq - nq_out, resolution=config['emulate']['resolution'])
+    print(f" Executing quantum states across {len(pos_circs)} pairs with {provider.shots} shot resolution")
 
     circs = []
 
     for i in range(len(pos_circs)):
         circs.append(pos_circs[i])
         circs.append(neg_circs[i])
-
-    data = provider.submit_job(circs)
-
-
-    # log_phase("Benchmark Emulation Results")
-    # print(f" {'Metric Key':<35} | {'Value / Score':<25}")
-    # print(" " + "—" * 63)
-    # print(f"  {'Evaluated Dataset Pairs':<34} | {len(pos_circs):.6f}")
-    # print(f"  {'Evaluation Runs':<34} | {num_runs}")
-    # print(f"  {'Pipeline Cumulative Accuracy':<34} | \033[92m{data['accuracy']:.6f}\033[0m")
-    
-    # if num_runs > 1:
-    #     print(f"  {'Accuracy Std Deviation':<34} | ±{data['accuracy_std']:.6f}")
-    #     print(f"  {'Accuracy Sample Variance':<34} | {data['accuracy_var']:.6f}")
-    #     print(f"  {'Accuracy 95% Conf. Interval':<34} | ±{data['accuracy_ci95']:.6f}")
-    #     print(f"  {'Pos Pair Fidelity (Mean ± Std)':<34} | {data['pos_fidelity_mean']:.4f} ± {data['pos_fidelity_std']:.4f}")
-    #     print(f"  {'Neg Pair Fidelity (Mean ± Std)':<34} | {data['neg_fidelity_mean']:.4f} ± {data['neg_fidelity_std']:.4f}")
-    # print(" " + "—" * 63 + "\n")
+        
+    provider.submit_job(circs)
 
 if __name__ == "__main__":
     main()

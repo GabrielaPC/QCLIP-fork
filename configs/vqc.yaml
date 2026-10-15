@@ -1,20 +1,39 @@
 model_type: "vqc"
+backend: "IQM"
 batch_size: 256
 qlr: 0.001
 clr: 0.00001
 epochs: 100
-embedding_qubits: 9
+embedding_qubits: 3
 out_dim: 512
 discard: false
 
+env_vars:
+  # ionq_token: "g6gPvmYBRd1Ncrpb5wgvOt0HztTjjBNG"
+  iqm_token: "TiDuJDcL/Vm0l3gYCUk4lIdsMthsBHaU6BBRKz5U0vIBn+s+jWtwg45xxeFT4lB7"
+  # iqm_token: "c8VeihnbhtEcv3n6otq/PW1RKkXT70AsctYSwy8zvusBoA8sqK5w4oQXkuSUUFRy"
+  # iqm_token: "bBa5m7lyoPoJlm6qA7g7mZb31nz/QIxAYSONoO8Xo5QBoA84nOB4MIMJmW1Lagw9"
+
+
+ionq:
+  mode: "simulation" # 'simulation', 'estimation', 'execution'
+  noisy_simulation: true
+
+
+
 emulate:
   set: "swap"
-  noise: false
-  resolution: 50
+  noise: true
+  resolution: 10
+  shots: 700
   optimization_level: 1
   backend: "statevector" # 'statevector', 'tensor_network', 'matrix_product_state', 'density_matrix'
-  discard: false
+  discard: true
   measurement_method: 'compute_uncompute' # 'compute_uncompute', 'destructive_swap', or 'classical_shadows'
+
+qem:
+  fcqem: false
+  dd: true
 
 text:
   ansatz: "custom_v5"
@@ -53,6 +72,7 @@ dataset:
       text_path: "data/svo-probes/processed/test.pkl"
       img_path: "data/svo-probes/processed/image_embeddings.pt"
       task: "evaluate_image_choice"
+
     swap:
       class: "modules.data_pipeline.datasets.SwapDataset"
       collate_fn: "modules.data_pipeline.datasets.swap_collate_fn"
@@ -61,33 +81,33 @@ dataset:
       img_path: "data/svo-probes/processed/image_embeddings.pt"
       task: "evaluate_text_choice"
 
-dataset:
-  name: "aro"
-  class: "modules.data_pipeline.datasets.ARODataset"
-  collate_fn: "modules.data_pipeline.datasets.aro_collate_fn"
-  eval_mapper: "modules.models.fusion.engine.aro_mapper"
+# dataset:
+#   name: "aro"
+#   class: "modules.data_pipeline.datasets.ARODataset"
+#   collate_fn: "modules.data_pipeline.datasets.aro_collate_fn"
+#   eval_mapper: "modules.models.fusion.engine.aro_mapper"
 
-  train:
-    text_path: "data/aro/processed/train.pkl"
-    img_path: "data/aro/processed/image_embeddings.pt"
-  val:
-    text_path: "data/aro/processed/val.pkl"
-    img_path: "data/aro/processed/image_embeddings.pt"
-    diagnostics:
-      - "evaluate_text_choice"
-      - "diagnostic_text_choice"
-  test:
-    att:
-      class: "modules.data_pipeline.datasets.ARODataset"
-      collate_fn: "modules.data_pipeline.datasets.aro_collate_fn"
+#   train:
+#     text_path: "data/aro/processed/train.pkl"
+#     img_path: "data/aro/processed/image_embeddings.pt"
+#   val:
+#     text_path: "data/aro/processed/val.pkl"
+#     img_path: "data/aro/processed/image_embeddings.pt"
+#     diagnostics:
+#       - "evaluate_text_choice"
+#       - "diagnostic_text_choice"
+#   test:
+#     att:
+#       class: "modules.data_pipeline.datasets.ARODataset"
+#       collate_fn: "modules.data_pipeline.datasets.aro_collate_fn"
 
-      text_path: "data/aro/processed/test_att.pkl"
-      img_path: "data/aro/processed/image_embeddings.pt"
-      task: "evaluate_text_choice"
-    rel:
-      class: "modules.data_pipeline.datasets.ARODataset"
-      collate_fn: "modules.data_pipeline.datasets.aro_collate_fn"
+#       text_path: "data/aro/processed/test_att.pkl"
+#       img_path: "data/aro/processed/image_embeddings.pt"
+#       task: "evaluate_text_choice"
+#     rel:
+#       class: "modules.data_pipeline.datasets.ARODataset"
+#       collate_fn: "modules.data_pipeline.datasets.aro_collate_fn"
 
-      text_path: "data/aro/processed/test_rel.pkl"
-      img_path: "data/aro/processed/image_embeddings.pt"
-      task: "evaluate_text_choice"
+#       text_path: "data/aro/processed/test_rel.pkl"
+#       img_path: "data/aro/processed/image_embeddings.pt"
+#       task: "evaluate_text_choice"

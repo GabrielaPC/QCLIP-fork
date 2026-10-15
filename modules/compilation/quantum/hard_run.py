@@ -1,16 +1,24 @@
-import math, time, torch, mlflow, tempfile, pickle, os, io, yaml
+import math, time, torch, mlflow, tempfile, pickle, os, io, yaml, requests
 import numpy as np
 from pathlib import Path
 from tqdm import tqdm
+from itertools import batched
 
 from qiskit import transpile, QuantumCircuit, qpy
 from qiskit_aer import AerSimulator
 from qiskit_aer.noise import NoiseModel
 from qiskit_ibm_runtime.fake_provider import FakeMiami
-from qiskit.transpiler import CouplingMap
+from qiskit_ibm_runtime import QiskitRuntimeService, SamplerV2 as Sampler
+from qiskit.transpiler import CouplingMap, PassManager, InstructionDurations
+from qiskit.transpiler.passes import ALAPScheduleAnalysis, PadDynamicalDecoupling
+from qiskit.circuit.library import XGate, YGate
 
 # from qiskit.qiskit_iqm import IQMProvider
-from qiskit_ionq import IonQProvider
+from qiskit_ionq import IonQProvider, ErrorMitigation
+from qiskit_ionq import GPIGate
+
+from iqm.qiskit_iqm import IQMProvider
+from iqm.iqm_client import CircuitCompilationOptions, DDMode, DDStrategy
 
 from modules.utils.tensor_ops import einsum2interleaved
 from modules.utils.quantum_ops import tn2qiskit, amplitude_encoding
@@ -29,6 +37,7 @@ class ProviderBackendManager:
         self._backend = None
         self.coupling_map = None
         self.basis_gates = None
+        self.dd = self.config.get('qem', {}).get('dd', False)
         self._setup_backend()
 
     def _setup_backend(self):
@@ -45,7 +54,7 @@ class ProviderBackendManager:
     @property
     def get_physical_circuit(self):
         return self.basis_gates, self.coupling_map
-    
+
     def transpile(self, circuits, batch_size=128, optimization_level=1):
         transpiled_circs = []
         chunks = [circuits[i:i + batch_size] for i in range(0, len(circuits), batch_size)]
@@ -64,6 +73,7 @@ class ProviderBackendManager:
         return transpiled_circs
     
     def compile_circuits(self, dataset, text_model, image_model, limit=None, opt_lvl=1):
+
         data_size = min(limit, len(dataset)) if limit else len(dataset)
         print(f" Compiling {data_size} circuit pairs from dataset with {len(dataset)} samples.")
 
@@ -86,7 +96,6 @@ class ProviderBackendManager:
                 qc_neg_txt, neg_out_q, neg_txt_p = tn2qiskit(
                     einsum2interleaved(neg_einsum), neg_wires, txt_params, out_q=self.out_q, meas_output=False
                 )
-
                 if qc_pos_txt.num_qubits > self.qlimit or qc_neg_txt.num_qubits > self.qlimit:
                     failed_circuits += 1
                     continue
@@ -201,14 +210,48 @@ class IonQBackendManager(ProviderBackendManager):
 
     def _setup_backend(self):
         provider = IonQProvider(self.config.get('env_vars').get('ionq_token')) # TODO: update to safer option
-        self._backend = provider.get_backend("simulator")
-        self._backend.set_options(noise_model="forte-enterprise-1")
+
+        self.backend_name = "qpu.forte-enterprise-1"
+
+        if self.config.get('ionq').get("mode") in ["estimation", "execution"]:
+            self._backend = provider.get_backend(self.backend_name)
+        else:
+            self._backend = provider.get_backend("simulator")
+            if self.config.get('ionq').get("noisy_simulation", False):
+                self._backend.set_options(noise_model="forte-enterprise-1")
+
         self.coupling_map = self._backend.coupling_map
         self.basis_gates = self._backend.basis_gates
+    
 
     def transpile(self, circuits, batch_size=128, optimization_level=1):
             transpiled_circs = []
             chunks = [circuits[i:i + batch_size] for i in range(0, len(circuits), batch_size)]
+
+            if self.dd:
+                # Standard published physical parameters for IonQ hardware:
+                durations = InstructionDurations(
+                    [
+                        ("rz", None, 0),             # Zero duration for virtual Z
+                        ("gpi", None, 15_000),       # 15 us as int
+                        ("gpi2", None, 15_000),
+                        ("rx", None, 15_000),
+                        ("ry", None, 15_000),
+                        ("x", None, 15_000),
+                        ("y", None, 15_000),
+                        ("h", None, 15_000),
+                        ("ms", None, 350_000),       # 350 us as int
+                        ("cx", None, 350_000),
+                        ("zz", None, 350_000),
+                        ("crz", None, 350_000),
+                        ("measure", None, 50_000),   # 50 us as int
+                    ],
+                    dt=1e-9  # dt = 1 nanosecond (tells Qiskit that each integer unit is 1 ns)
+                )
+                dd_sequence = [XGate(), YGate(), XGate(), YGate()]
+
+                # dd_sequence = [GPIGate(0), GPIGate(0.25), GPIGate(0), GPIGate(0.25)] # XYXY sequence translated to IonQ native gates
+
             
             for chunk in tqdm(chunks, desc="Transpiling", unit="batch"):
                 transpiled_chunk = transpile(
@@ -217,27 +260,69 @@ class IonQBackendManager(ProviderBackendManager):
                     optimization_level=optimization_level,
                     num_processes=4  # Kept strict to manage RAM limits
                 )
+
+                if self.dd:
+                    # transpiled_chunk[0].draw("mpl", filename="og_circuit.jpeg", fold=-1)
+                    
+                    # 4. Build the DD PassManager
+                    # - ALAP (As-Late-As-Possible) calculates idle gaps
+                    # - PadDynamicalDecoupling inserts the sequence into those gaps
+                    pm = PassManager([
+                        ALAPScheduleAnalysis(durations),
+                        PadDynamicalDecoupling(durations, dd_sequence)
+                    ])
+
+                    transpiled_chunk = pm.run(transpiled_chunk)
+                    for c in transpiled_chunk: c.data = [inst for inst in c.data if getattr(inst, "operation", inst[0]).name != "delay"] # Removing delays
+
+                    # transpiled_chunk[0].draw("mpl", filename="dd_circuit.jpeg", fold=-1)
+
+
                 transpiled_circs.extend(transpiled_chunk)
+
+            # self._backend.options.dynamical_decoupling.enable = True
             return transpiled_circs
+
+class IQMBackendManager(ProviderBackendManager):
+    def __init__(self, config, qlimit=None):
+        super().__init__(config, qlimit)
+
+    def _setup_backend(self):
+        os.environ["IQM_TOKEN"] = self.config.get('env_vars').get('iqm_token')
+
+        iqm_server = "https://resonance.iqm.tech/" 
+        backend_name = "emerald"
+
+        provider = IQMProvider(iqm_server, quantum_computer = backend_name)
+        self._backend = provider.get_backend()
+
+        self.coupling_map = self._backend.coupling_map
+        self.basis_gates = self._backend.operation_names
 
 class ProviderManager:
     def __init__(self, config, backend):
         self.config = config
         self.backend = backend
-        self.shots = 64
+        self.shots = self.config.get('emulate', {}).get('shots', 0)
         self.discard = self.config.get('discard', False)
         self.meas_method = self.config.get('emulate', {}).get('measurement_method', 'compute_uncompute')
         self.dataset_name = config['dataset']['name']
         self.experiment_name = gen_id(config)
+        self.fcqem = self.config.get('emulate', {}).get('fcqem', False)
 
     def shot_estimation(self, nq_out, nq_ps=0, resolution=50):
         raw_shots = resolution * max(nq_ps, 1) * (2 ** nq_out)
         self.shots = min(int(math.ceil(raw_shots)), 100_000)
 
     def submit_job(self, qc_array, shots=None):
+        if shots == None:
+            shots = self.shots
 
-        pass
-        # self._save_job(qc_array, shots, job_id)
+        sampler = Sampler(self.backend)
+        result = sampler.run(qc_array, shots=shots)
+        job_id = result.job_id()
+
+        self._save_job(qc_array, shots, job_id)
 
     def _save_job(self, qc_array, shots, job_id):
         qc_file = io.BytesIO()
@@ -252,6 +337,8 @@ class ProviderManager:
             "vision": self.config["vision"],
             "dataset": self.config["dataset"]["name"],
             "emulation_set": self.config["emulate"]["set"],
+            "measurement_method": self.config["emulate"]["measurement_method"],
+            "discard": self.config["emulate"]["discard"],
             "qc_array": qc_file.getvalue()
         }
 
@@ -266,6 +353,20 @@ class ProviderManager:
     def _get_counts(self, results, idx):
         pass
 
+    def _fcqem(self, counts):
+        total_shots = sum(counts.values())
+
+        new_counts = counts.copy()
+        probs_sum = 0
+        for str, prob in new_counts.items():
+            new_prob = (prob/total_shots)**2
+            new_counts[str] = new_prob
+            probs_sum += new_prob
+        for str, prob in new_counts.items():
+            new_counts[str] = round((prob/probs_sum)*total_shots)
+
+        return new_counts
+
     def retrieve_job(self, job_info):
         qc_bin = io.BytesIO(job_info["qc_array"])
         qc_array = qpy.load(qc_bin)
@@ -275,7 +376,6 @@ class ProviderManager:
         pos_result_tensor = []
         neg_result_tensor = []
         
-
         results = self._get_results(job_info["job_id"])
 
         for idx in tqdm(range(num_jobs), desc="Retrieving jobs", unit="job"):
@@ -308,6 +408,9 @@ class ProviderManager:
         if total_shots == 0:
             return 0.0
 
+        if self.fcqem:
+            counts = self._fcqem(counts)        
+
         out_qs = set(qc.metadata.get("output_qubits", []))
         num_clbits = qc.num_clbits
 
@@ -331,6 +434,10 @@ class ProviderManager:
 
         accepted_shots = 0
         weighted_parity_sum = 0
+
+        if self.fcqem:
+            counts = self._fcqem(counts)    
+
 
         if self.discard:
             for bstr, count in counts.items():
@@ -408,13 +515,10 @@ class ProviderManager:
     def run_experiment(self, job_info):
         torch.cuda.empty_cache()
 
-        all_accuracies = []
         all_pos_fidelities = []
         all_neg_fidelities = []
 
-        start_eval_time = time.time()
         pos_raw, neg_raw = self.retrieve_job(job_info)
-        elapsed = time.time() - start_eval_time
 
         correct = (pos_raw > neg_raw).float()
         accuracy = correct.mean().item()
@@ -465,8 +569,38 @@ class IonQProviderManager(ProviderManager):
     def submit_job(self, qc_array, shots=None):
         if shots == None:
             shots = self.shots
+        
+        if self.config.get('ionq').get("mode") == "estimation":
+            result = self.backend.run(qc_array, shots = shots, dry_run = True, error_mitigation=ErrorMitigation.NO_DEBIASING)
+        else:
+            result = self.backend.run(qc_array, shots = shots, error_mitigation=ErrorMitigation.NO_DEBIASING)
 
-        result = self.backend.run(qc_array, shots = shots)
         job_id = result.job_id()
 
         self._save_job(qc_array, shots, job_id)
+
+class IQMProviderManager(ProviderManager):
+    def __init__(self, config, backend):
+        super().__init__(config, backend)
+
+    def _get_results(self, job_id):
+        results = []
+        for slice_id in job_id:
+            job = self.backend.retrieve_job(slice_id)
+            results = results + job.result().get_counts()
+        return results
+    
+    def _get_counts(self, results, idx):
+        return results[idx]
+
+    def submit_job(self, qc_array, shots=None):
+        if shots == None:
+            shots = self.shots
+
+        qc_arrays = batched(qc_array, 100)
+        job_ids = []
+        for qc_slice in qc_arrays:
+            result = self.backend.run(qc_slice, shots=shots, circuit_compilation_options = CircuitCompilationOptions(dd_mode=DDMode.ENABLED))
+            job_ids.append(result.job_id())
+
+        self._save_job(qc_array, shots, job_ids)
