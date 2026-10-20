@@ -257,7 +257,7 @@ class IonQBackendManager(ProviderBackendManager):
                 transpiled_chunk = transpile(
                     chunk,
                     target=self._backend.target,
-                    optimization_level=optimization_level,
+                    optimization_level=1,
                     num_processes=4  # Kept strict to manage RAM limits
                 )
 
@@ -298,17 +298,30 @@ class IQMBackendManager(ProviderBackendManager):
 
         self.coupling_map = self._backend.coupling_map
         self.basis_gates = self._backend.operation_names
+    
+class IBMBackendManager(ProviderBackendManager):
+    def __init__(self, config, qlimit=None):
+        super().__init__(config, qlimit)
 
+    def _setup_backend(self):
+        QiskitRuntimeService.save_account(token=self.config.get('env_vars').get('ibm_token'), instance=self.config.get('env_vars').get('ibm_instance'), overwrite=True, set_as_default=True)
+        service = QiskitRuntimeService()
+        # self._backend = service.backend("ibm_miami")
+        self._backend = service.backend("ibm_kingston")
+        self.coupling_map = self._backend.coupling_map
+        self.basis_gates = self._backend.basis_gates
+        self.basis_gates.remove('xslow')
+        
 class ProviderManager:
     def __init__(self, config, backend):
         self.config = config
         self.backend = backend
         self.shots = self.config.get('emulate', {}).get('shots', 0)
-        self.discard = self.config.get('discard', False)
+        self.discard = self.config.get('emulate', {}).get('discard', False)
         self.meas_method = self.config.get('emulate', {}).get('measurement_method', 'compute_uncompute')
         self.dataset_name = config['dataset']['name']
         self.experiment_name = gen_id(config)
-        self.fcqem = self.config.get('emulate', {}).get('fcqem', False)
+        self.fcqem = self.config.get('qem', {}).get('fcqem', False)
 
     def shot_estimation(self, nq_out, nq_ps=0, resolution=50):
         raw_shots = resolution * max(nq_ps, 1) * (2 ** nq_out)
@@ -319,6 +332,9 @@ class ProviderManager:
             shots = self.shots
 
         sampler = Sampler(self.backend)
+        if self.config["qem"].get("dd", False):
+            sampler.options.dynamical_decoupling.enable = True
+            sampler.options.dynamical_decoupling.sequence_type = "XY4"
         result = sampler.run(qc_array, shots=shots)
         job_id = result.job_id()
 
@@ -338,7 +354,7 @@ class ProviderManager:
             "dataset": self.config["dataset"]["name"],
             "emulation_set": self.config["emulate"]["set"],
             "measurement_method": self.config["emulate"]["measurement_method"],
-            "discard": self.config["emulate"]["discard"],
+            "discard": self.config.get("discard", False),
             "qc_array": qc_file.getvalue()
         }
 
@@ -348,10 +364,11 @@ class ProviderManager:
             yaml.dump(job_info, file)
 
     def _get_results(self, job_id):
-        pass
+        job = self.backend.retrieve_job(job_id)
+        return job.result().get_counts()
 
     def _get_counts(self, results, idx):
-        pass
+        return results[idx]
 
     def _fcqem(self, counts):
         total_shots = sum(counts.values())
@@ -512,7 +529,7 @@ class ProviderManager:
                 mlflow.log_artifact(str(raw_pkl_path), artifact_path="raw_outputs")
         print(f" Logged run metrics & artifacts to: {mlf_db_path}")
 
-    def run_experiment(self, job_info):
+    def run_experiment(self, job_info, save_margins=True):
         torch.cuda.empty_cache()
 
         all_pos_fidelities = []
@@ -546,6 +563,18 @@ class ProviderManager:
         #         neg_raw = (neg_raw - f_min) / (f_max - f_min)
         # pos_f = torch.asin((0.5 + 0.5 * pos_raw).abs().clamp(0, 1))
         # neg_f = torch.asin((0.5 + 0.5 * neg_raw).abs().clamp(0, 1))
+
+        if save_margins:
+            margins = {
+                "pos_score": pos_fids,
+                "neg_score": neg_fids,
+                "margin": pos_fids - neg_fids
+            }            
+
+            save_filename = f"{self.config["backend"]}__{gen_id(self.config)}"
+            print(f"Saved job results to {save_filename}")
+            store_pkl(margins, save_filename)
+
 
         return {
             "accuracy": accuracy,
@@ -589,9 +618,6 @@ class IQMProviderManager(ProviderManager):
             job = self.backend.retrieve_job(slice_id)
             results = results + job.result().get_counts()
         return results
-    
-    def _get_counts(self, results, idx):
-        return results[idx]
 
     def submit_job(self, qc_array, shots=None):
         if shots == None:
@@ -604,3 +630,17 @@ class IQMProviderManager(ProviderManager):
             job_ids.append(result.job_id())
 
         self._save_job(qc_array, shots, job_ids)
+
+class IBMProviderManager(ProviderManager):
+    def __init__(self, config, backend):
+        super().__init__(config, backend)
+        QiskitRuntimeService.save_account(token=self.config.get('env_vars').get('ibm_token'), instance=self.config.get('env_vars').get('ibm_instance'), overwrite=True, set_as_default=True)
+        self.service = QiskitRuntimeService()
+
+    def _get_results(self, job_id):
+        job = self.service.job(job_id)
+        return job.result()
+
+    def _get_counts(self, results, idx):
+        result = results[idx].join_data()
+        return result.get_counts()

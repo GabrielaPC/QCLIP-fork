@@ -53,6 +53,8 @@ def main():
         backend_manager = IonQBackendManager(config, qlimit)
     elif provider_name == "IQM":
         backend_manager = IQMBackendManager(config, qlimit)
+    elif provider_name == "IBM":
+            backend_manager = IBMBackendManager(config, qlimit)
     else:
         backend_manager = ProviderBackendManager(config, qlimit)
 
@@ -66,6 +68,8 @@ def main():
         provider = IonQProviderManager(config, backend_manager.backend)
     elif provider_name == "IQM":
         provider = IQMProviderManager(config, backend_manager.backend)
+    elif provider_name == "IBM":
+        provider = IBMProviderManager(config, backend_manager.backend)
     else:
         provider = ProviderManager(config, backend_manager.backend)
 

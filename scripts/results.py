@@ -55,6 +55,8 @@ def main():
         backend_manager = IonQBackendManager(config)
     elif provider_name == "IQM":
         backend_manager = IQMBackendManager(config)
+    elif provider_name == "IBM":
+        backend_manager = IBMBackendManager(config)
     else:
         backend_manager = ProviderBackendManager(config)
 
@@ -64,6 +66,8 @@ def main():
         provider = IonQProviderManager(config, backend_manager.backend)
     elif provider_name == "IQM":
         provider = IQMProviderManager(config, backend_manager.backend)
+    elif provider_name == "IBM":
+            provider = IBMProviderManager(config, backend_manager.backend)
     else:
         provider = ProviderManager(config, backend_manager.backend)
         
@@ -76,6 +80,7 @@ def main():
     print(f"  {'Pos Pair Fidelity (Mean ± Std)':<34} | {data['pos_fidelity_mean']:.4f} ± {data['pos_fidelity_std']:.4f}")
     print(f"  {'Neg Pair Fidelity (Mean ± Std)':<34} | {data['neg_fidelity_mean']:.4f} ± {data['neg_fidelity_std']:.4f}")
     print(" " + "—" * 63 + "\n")
+    
 
 if __name__ == "__main__":
     main()
