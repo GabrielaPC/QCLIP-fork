@@ -49,7 +49,7 @@ def main():
     # image_model.eval()
     # text_model.eval()
 
-    provider_name = config.get("backend")
+    provider_name = job_info.get("backend")
 
     if provider_name == "IonQ":
         backend_manager = IonQBackendManager(config)
@@ -63,13 +63,13 @@ def main():
     # 8. Execution and metric compiling
     log_phase("Executing Emulator Engine Pipeline")
     if provider_name == "IonQ":
-        provider = IonQProviderManager(config, backend_manager.backend)
+        provider = IonQProviderManager(config, backend_manager.backend, job_info)
     elif provider_name == "IQM":
-        provider = IQMProviderManager(config, backend_manager.backend)
+        provider = IQMProviderManager(config, backend_manager.backend, job_info)
     elif provider_name == "IBM":
-            provider = IBMProviderManager(config, backend_manager.backend)
+            provider = IBMProviderManager(config, backend_manager.backend, job_info)
     else:
-        provider = ProviderManager(config, backend_manager.backend)
+        provider = ProviderManager(config, backend_manager.backend, job_info)
         
     data = provider.run_experiment(job_info)
 

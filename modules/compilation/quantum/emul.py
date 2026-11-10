@@ -6,7 +6,7 @@ from tqdm import tqdm
 from qiskit import transpile, QuantumCircuit
 from qiskit_aer import AerSimulator
 from qiskit_aer.noise import NoiseModel
-from qiskit_ibm_runtime.fake_provider import FakeMiami
+from qiskit_ibm_runtime.fake_provider import FakeKingston
 from qiskit.transpiler import CouplingMap
 # from qiskit.qiskit_iqm import IQMProvider
 
@@ -15,7 +15,7 @@ from modules.utils.quantum_ops import tn2qiskit, amplitude_encoding
 from modules.utils.general import gen_id, store_pkl
 
 class BackendManager:
-    def __init__(self, config, qlimit=None, hardware_profile=FakeMiami()):
+    def __init__(self, config, qlimit=None, hardware_profile=FakeKingston()):
         self.config = config
         self.amplitude_encode = True if config['vision']['method'] == 'amp' else False
         self.discard = self.config.get('discard', False)
@@ -58,7 +58,11 @@ class BackendManager:
             self.coupling_map = CouplingMap(filtered_edges)
         else:
             self.coupling_map = self.hardware_profile.coupling_map
-        self.basis_gates = self.hardware_profile.basis_gates
+        # self.basis_gates = self.hardware_profile.basis_gates
+        self.basis_gates = NoiseModel.from_backend(self.hardware_profile).basis_gates
+        if "measure_2" in self.basis_gates:
+            self.basis_gates.remove("measure_2")
+
 
         if self.config['emulate'].get('noise'):
             noise_model = NoiseModel.from_backend(self.hardware_profile)
@@ -167,8 +171,8 @@ class BackendManager:
                     qc_pos = self._destructive_swap(qc_pos_txt, qc_img, pos_out_q)
                     qc_neg = self._destructive_swap(qc_neg_txt, qc_img, neg_out_q)
 
-                qc_pos.metadata = {"output_qubits": pos_out_q}
-                qc_neg.metadata = {"output_qubits": neg_out_q}
+                qc_pos.metadata = {"output_qubits": pos_out_q, "2q_gates_raw": qc_pos.num_nonlocal_gates()}
+                qc_neg.metadata = {"output_qubits": neg_out_q, "2q_gates_raw": qc_neg.num_nonlocal_gates()}
                 raw_pos_circs.append(qc_pos)
                 raw_neg_circs.append(qc_neg)
                 
@@ -380,7 +384,7 @@ class Emulator:
                 mlflow.log_artifact(str(raw_pkl_path), artifact_path="raw_outputs")
         print(f" Logged run metrics & artifacts to: {mlf_db_path}")
 
-    def run_experiment(self, pos_circs, neg_circs, batch_size=24, shots=None, num_runs=5):
+    def run_experiment(self, pos_circs, neg_circs, batch_size=24, shots=None, num_runs=5, save_margins=False):
         shots = shots if shots is not None else self.shots
         torch.cuda.empty_cache()
 
@@ -406,6 +410,28 @@ class Emulator:
             all_neg_fidelities.append(neg_raw.mean().item())
 
             print(f" Trial {run_idx + 1} ({elapsed:.2f}s) | Accuracy: {accuracy * 100:.2f}% | Mean Pos Fid: {pos_raw.mean().item():.4f} | Mean Neg Fid: {neg_raw.mean().item():.4f}")
+
+
+            if save_margins:
+                pos_fids = np.array(pos_raw)
+                neg_fids = np.array(neg_raw)
+                margins = {
+                "pos_score": pos_fids,
+                "neg_score": neg_fids,
+                "margin": pos_fids - neg_fids,
+                "measurement_method": self.meas_method,
+                "discard": self.discard,
+                "num_qubits": np.array([len(qc.layout.initial_index_layout(filter_ancillas=True)) for qc in pos_circs]),
+                "2q_gates": np.array([qc.num_nonlocal_gates() for qc in pos_circs]),
+                "2q_gates_raw": np.array([qc.metadata["2q_gates_raw"] for qc in pos_circs]),
+                }            
+
+                from random import randint
+                save_filename = f"margins/IBMsim__{self.meas_method}__{'disc' if self.discard else 'post'}_{gen_id(self.config)}_{randint(100,999)}.pkl"
+                print(f"Saved job results to {save_filename}")
+                store_pkl(margins, save_filename)
+
+
 
         accs = np.array(all_accuracies)
         pos_fids = np.array(all_pos_fidelities)

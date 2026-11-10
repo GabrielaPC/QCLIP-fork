@@ -127,8 +127,8 @@ class ProviderBackendManager:
                     qc_pos = self._destructive_swap(qc_pos_txt, qc_img, pos_out_q)
                     qc_neg = self._destructive_swap(qc_neg_txt, qc_img, neg_out_q)
 
-                qc_pos.metadata = {"output_qubits": pos_out_q}
-                qc_neg.metadata = {"output_qubits": neg_out_q}
+                qc_pos.metadata = {"output_qubits": pos_out_q, "2q_gates_raw": qc_pos.num_nonlocal_gates()}
+                qc_neg.metadata = {"output_qubits": neg_out_q, "2q_gates_raw": qc_neg.num_nonlocal_gates()}
                 raw_pos_circs.append(qc_pos)
                 raw_neg_circs.append(qc_neg)
                 
@@ -211,7 +211,8 @@ class IonQBackendManager(ProviderBackendManager):
     def _setup_backend(self):
         provider = IonQProvider(self.config.get('env_vars').get('ionq_token')) # TODO: update to safer option
 
-        self.backend_name = "qpu.forte-enterprise-1"
+        # self.backend_name = "qpu.forte-enterprise-1"
+        self.backend_name = "qpu.forte-1"
 
         if self.config.get('ionq').get("mode") in ["estimation", "execution"]:
             self._backend = provider.get_backend(self.backend_name)
@@ -313,12 +314,16 @@ class IBMBackendManager(ProviderBackendManager):
         self.basis_gates.remove('xslow')
         
 class ProviderManager:
-    def __init__(self, config, backend):
+    def __init__(self, config, backend, job_info=None):
         self.config = config
         self.backend = backend
         self.shots = self.config.get('emulate', {}).get('shots', 0)
-        self.discard = self.config.get('emulate', {}).get('discard', False)
-        self.meas_method = self.config.get('emulate', {}).get('measurement_method', 'compute_uncompute')
+        if job_info is not None:
+            self.discard = job_info.get('discard', False)
+            self.meas_method = job_info.get('measurement_method', 'compute_uncompute')
+        else:
+            self.discard = self.config.get('emulate', {}).get('discard', False)
+            self.meas_method = self.config.get('emulate', {}).get('measurement_method', 'compute_uncompute')
         self.dataset_name = config['dataset']['name']
         self.experiment_name = gen_id(config)
         self.fcqem = self.config.get('qem', {}).get('fcqem', False)
@@ -383,7 +388,7 @@ class ProviderManager:
             new_counts[str] = round((prob/probs_sum)*total_shots)
 
         return new_counts
-
+        
     def retrieve_job(self, job_info):
         qc_bin = io.BytesIO(job_info["qc_array"])
         qc_array = qpy.load(qc_bin)
@@ -565,13 +570,28 @@ class ProviderManager:
         # neg_f = torch.asin((0.5 + 0.5 * neg_raw).abs().clamp(0, 1))
 
         if save_margins:
+
+            qc_bin = io.BytesIO(job_info["qc_array"])
+            qc_array = qpy.load(qc_bin)
+            pos_circs = [qc_array[i] for i in range(0,len(qc_array),2)]
+
+
             margins = {
-                "pos_score": pos_fids,
-                "neg_score": neg_fids,
-                "margin": pos_fids - neg_fids
+                "pos_score": np.array(pos_raw),
+                "neg_score": np.array(neg_raw),
+                "margin": pos_raw - neg_raw,
+                "2q_gates": np.array([qc.num_nonlocal_gates() for qc in pos_circs]),
+                # "2q_gates_raw": np.array([qc.metadata["2q_gates_raw"] for qc in pos_circs]),
+                # "num_qubits": np.array([len(qc.layout.initial_index_layout(filter_ancillas=True)) for qc in pos_circs]),
+                "num_qubits": np.array([qc.num_qubits for qc in pos_circs]),
+                "provider": self.config["backend"],
+                "measurement_method": job_info.get('measurement_method', 'compute_uncompute'),
+                "discard": job_info['discard']
             }            
 
-            save_filename = f"{self.config["backend"]}__{gen_id(self.config)}"
+
+            from random import randint
+            save_filename = f"margins/{job_info["backend"]}__{job_info.get('measurement_method', 'compute_uncompute')}__{'disc' if job_info['discard'] else 'post'}_{gen_id(self.config)}_{randint(100,999)}.pkl"
             print(f"Saved job results to {save_filename}")
             store_pkl(margins, save_filename)
 
@@ -585,11 +605,12 @@ class ProviderManager:
         }
 
 class IonQProviderManager(ProviderManager):
-    def __init__(self, config, backend):
-        super().__init__(config, backend)
+    def __init__(self, config, backend, job_info=None):
+        super().__init__(config, backend, job_info)
 
     def _get_results(self, job_id):
         job = self.backend.retrieve_job(job_id)
+        print(job.compiled_circuit())
         return job.result().get_counts()
     
     def _get_counts(self, results, idx):
@@ -609,8 +630,8 @@ class IonQProviderManager(ProviderManager):
         self._save_job(qc_array, shots, job_id)
 
 class IQMProviderManager(ProviderManager):
-    def __init__(self, config, backend):
-        super().__init__(config, backend)
+    def __init__(self, config, backend, job_info=None):
+        super().__init__(config, backend, job_info)
 
     def _get_results(self, job_id):
         results = []
@@ -632,8 +653,8 @@ class IQMProviderManager(ProviderManager):
         self._save_job(qc_array, shots, job_ids)
 
 class IBMProviderManager(ProviderManager):
-    def __init__(self, config, backend):
-        super().__init__(config, backend)
+    def __init__(self, config, backend, job_info=None):
+        super().__init__(config, backend, job_info) 
         QiskitRuntimeService.save_account(token=self.config.get('env_vars').get('ibm_token'), instance=self.config.get('env_vars').get('ibm_instance'), overwrite=True, set_as_default=True)
         self.service = QiskitRuntimeService()
 

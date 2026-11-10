@@ -2,6 +2,7 @@ mlflow.deb
 .DS_store
 .vscode/
 images/
+margins/
 jobs/
 data/
 .data/

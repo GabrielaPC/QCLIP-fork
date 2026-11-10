@@ -7,6 +7,8 @@ from modules.utils.general import log_phase, setup_exp, CheckpointManager
 from modules.data_pipeline.engine import DataEngine
 from modules.compilation.quantum.emul import BackendManager, Emulator
 
+from iqm.qiskit_iqm import IQMFakeAphrodite
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('-cfg', '--config', type=str, required=True, help='Path to experiment config YAML')
@@ -57,13 +59,14 @@ def main():
     max_nq = max(qc.num_qubits for qc in pos_circs + neg_circs)
     nq_out = config['embedding_qubits']
     emulator.shot_estimation(nq_out, max_nq - nq_out, resolution=config['emulate']['resolution'])
+    # emulator.shots = 700
     print(f" Simulating quantum states across {len(pos_circs)} pairs with {emulator.shots} shot resolution")
+    
     num_runs = config['emulate'].get('num_runs', 5)
-    data = emulator.run_experiment(pos_circs, neg_circs, batch_size=64, num_runs=num_runs)
+    data = emulator.run_experiment(pos_circs, neg_circs, batch_size=64, num_runs=num_runs, save_margins=True)
 
     log_phase("Benchmark Emulation Results")
     print(f" {'Metric Key':<35} | {'Value / Score':<25}")
-    print(" " + "—" * 63)
     print(f"  {'Evaluated Dataset Pairs':<34} | {len(pos_circs):.6f}")
     print(f"  {'Evaluation Runs':<34} | {num_runs}")
     print(f"  {'Pipeline Cumulative Accuracy':<34} | \033[92m{data['accuracy']:.6f}\033[0m")
