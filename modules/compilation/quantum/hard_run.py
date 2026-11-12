@@ -7,18 +7,20 @@ from itertools import batched
 from qiskit import transpile, QuantumCircuit, qpy
 from qiskit_aer import AerSimulator
 from qiskit_aer.noise import NoiseModel
-from qiskit_ibm_runtime.fake_provider import FakeMiami
+# from qiskit_ibm_runtime.fake_provider import FakeMiami
 from qiskit_ibm_runtime import QiskitRuntimeService, SamplerV2 as Sampler
 from qiskit.transpiler import CouplingMap, PassManager, InstructionDurations
 from qiskit.transpiler.passes import ALAPScheduleAnalysis, PadDynamicalDecoupling
 from qiskit.circuit.library import XGate, YGate
 
-# from qiskit.qiskit_iqm import IQMProvider
 from qiskit_ionq import IonQProvider, ErrorMitigation
 from qiskit_ionq import GPIGate
 
 from iqm.qiskit_iqm import IQMProvider
 from iqm.iqm_client import CircuitCompilationOptions, DDMode, DDStrategy
+from iqm.qubit_selector.qubit_selector import CostEvaluator
+from iqm.qubit_selector.qiskit_utils import perform_backend_transpilation
+
 
 from modules.utils.tensor_ops import einsum2interleaved
 from modules.utils.quantum_ops import tn2qiskit, amplitude_encoding
@@ -62,8 +64,7 @@ class ProviderBackendManager:
         for chunk in tqdm(chunks, desc="Transpiling", unit="batch"):
             transpiled_chunk = transpile(
                 chunk, 
-                coupling_map=self.coupling_map,
-                basis_gates=self.basis_gates,
+                target=self._backend.target,
                 optimization_level=optimization_level,
                 # layout_method='trivial',
                 # seed_transpiler=42,
@@ -299,6 +300,33 @@ class IQMBackendManager(ProviderBackendManager):
 
         self.coupling_map = self._backend.coupling_map
         self.basis_gates = self._backend.operation_names
+
+    def transpile(self, circuits, batch_size=128, optimization_level=1):
+        transpiled_circs = []
+        # chunks = [circuits[i:i + batch_size] for i in range(0, len(circuits), batch_size)]
+
+        for circuit in circuits:
+            layouts, _ = CostEvaluator(backend=self._backend, quantum_circuit=circuit).get_top_layouts(num_layouts=1)
+
+            transp_circuit = perform_backend_transpilation([circuit],
+                                                            self._backend,
+                                                            layouts[0],
+                                                            self.coupling_map.reduce(mapping=layouts[0]),
+                                                            qiskit_optim_level = optimization_level
+                                                            )
+            transpiled_circs.append(transp_circuit)
+        
+        # for chunk in tqdm(chunks, desc="Transpiling", unit="batch"):
+        #     transpiled_chunk = transpile(
+        #         chunk, 
+        #         target=self._backend.target,
+        #         optimization_level=optimization_level,
+        #         # layout_method='trivial',
+        #         # seed_transpiler=42,
+        #         num_processes=4  # Kept strict to manage RAM limits
+        #     )
+        #     transpiled_circs.extend(transpiled_chunk)
+        return transpiled_circs
     
 class IBMBackendManager(ProviderBackendManager):
     def __init__(self, config, qlimit=None):

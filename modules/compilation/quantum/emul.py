@@ -106,8 +106,9 @@ class BackendManager:
         for chunk in tqdm(chunks, desc="Transpiling", unit="batch"):
             transpiled_chunk = transpile(
                 chunk, 
-                coupling_map=self.coupling_map,
-                basis_gates=self.basis_gates,
+                # coupling_map=self.coupling_map,
+                # basis_gates=self.basis_gates,
+                target=self._backend.target,
                 optimization_level=optimization_level,
                 # layout_method='trivial',
                 # seed_transpiler=42,
