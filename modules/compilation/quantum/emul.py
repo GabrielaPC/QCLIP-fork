@@ -7,11 +7,12 @@ from qiskit import transpile, QuantumCircuit
 from qiskit_aer import AerSimulator
 from qiskit_aer.noise import NoiseModel
 from qiskit_ibm_runtime.fake_provider import FakeKingston
+from qiskit_ibm_runtime import SamplerV2 as Sampler
 from qiskit.transpiler import CouplingMap
 # from qiskit.qiskit_iqm import IQMProvider
 
 from modules.utils.tensor_ops import einsum2interleaved
-from modules.utils.quantum_ops import tn2qiskit, amplitude_encoding
+from modules.utils.quantum_ops import tn2qiskit, tn2params
 from modules.utils.general import gen_id, store_pkl
 
 class BackendManager:
@@ -99,23 +100,17 @@ class BackendManager:
     def get_physical_circuit(self):
         return self.basis_gates, self.coupling_map
     
-    def transpile(self, circuits, batch_size=128, optimization_level=1):
-        transpiled_circs = []
-        chunks = [circuits[i:i + batch_size] for i in range(0, len(circuits), batch_size)]
+    def transpile(self, template_dict, optimization_level=1):
         
-        for chunk in tqdm(chunks, desc="Transpiling", unit="batch"):
-            transpiled_chunk = transpile(
-                chunk, 
-                # coupling_map=self.coupling_map,
-                # basis_gates=self.basis_gates,
+        for info_dict in template_dict.values():
+            info_dict["template"] = transpile(
+                info_dict["template"], 
                 target=self._backend.target,
                 optimization_level=optimization_level,
-                # layout_method='trivial',
-                # seed_transpiler=42,
                 num_processes=4  # Kept strict to manage RAM limits
             )
-            transpiled_circs.extend(transpiled_chunk)
-        return transpiled_circs
+
+        return template_dict
     
     def compile_circuits(self, dataset, text_model, image_model, limit=None, opt_lvl=1):
         data_size = min(limit, len(dataset)) if limit else len(dataset)
@@ -124,8 +119,10 @@ class BackendManager:
         txt_params = text_model._get_params()
         img_params = image_model._get_params()             
 
-        raw_pos_circs, raw_neg_circs = [], []
         failed_circuits = 0
+
+        templates_dict_pos ={}
+        templates_dict_neg ={}
 
         for idx in tqdm(range(data_size), desc="Compiling Qiskit DAGs", unit="pair"):
             try:
@@ -134,60 +131,107 @@ class BackendManager:
                 pos_einsum, pos_wires = sample["pos_caption"]
                 neg_einsum, neg_wires = sample["neg_caption"]
 
-                qc_pos_txt, pos_out_q, pos_txt_p = tn2qiskit(
-                    einsum2interleaved(pos_einsum), pos_wires, txt_params, out_q=self.out_q, meas_output=False
-                )
-                qc_neg_txt, neg_out_q, neg_txt_p = tn2qiskit(
-                    einsum2interleaved(neg_einsum), neg_wires, txt_params, out_q=self.out_q, meas_output=False
-                )
 
-                if qc_pos_txt.num_qubits > self.qlimit or qc_neg_txt.num_qubits > self.qlimit:
-                    failed_circuits += 1
-                    continue
+                if templates_dict_pos.get(pos_einsum, None):
+                    pos_txt_p = tn2params(pos_wires, txt_params)
+                    pos_txt_p = {k: float(v.item()) if hasattr(v, 'item') else float(v) for k, v in pos_txt_p.items()}
 
-                if self.amplitude_encode:
-                    img_vec = image if isinstance(image, np.ndarray) else image.detach().cpu().numpy()
-                    normed_img_vec = amplitude_encoding(img_vec)
-                    qc_img = QuantumCircuit(int(math.ceil(math.log2(len(normed_img_vec)))), 0)
-                    qc_img.initialize(normed_img_vec)
-                    img_p = {}
+
+                    img_vars = img_params | image_model.encode_features(image)
+                    img_p = tn2params(image_model.gate_arr, img_vars, img=True)
+                    img_p = {k: float(v.item()) if hasattr(v, 'item') else float(v) for k, v in img_p.items()}
+                    pos_txt_p.update(img_p)
+
+                    templates_dict_pos[pos_einsum]["params"].append(pos_txt_p)
+                    templates_dict_pos[pos_einsum]["og_pos"].append(idx)
+
                 else:
+
+                    qc_pos_txt, pos_out_q, pos_txt_p = tn2qiskit(
+                        einsum2interleaved(pos_einsum), pos_wires, txt_params, out_q=self.out_q, meas_output=False
+                    )
+
+                    if qc_pos_txt.num_qubits > self.qlimit:
+                        failed_circuits += 1
+                        continue
+
                     img_vars = img_params | image_model.encode_features(image)
                     in_idx, out_idx = einsum2interleaved(image_model.einsum_expr.replace('b', ''))
-                    qc_img, _, img_p = tn2qiskit([in_idx, out_idx], image_model.gate_arr, img_vars, out_q=self.out_q, meas_output=False)
+                    qc_img, _, img_p = tn2qiskit([in_idx, out_idx], image_model.gate_arr, img_vars, out_q=self.out_q, meas_output=False, img=True)
 
-                pos_txt_p = {k: float(v.item()) if hasattr(v, 'item') else float(v) for k, v in pos_txt_p.items()}
-                neg_txt_p = {k: float(v.item()) if hasattr(v, 'item') else float(v) for k, v in neg_txt_p.items()}
-                img_p = {k: float(v.item()) if hasattr(v, 'item') else float(v) for k, v in img_p.items()}
+                    pos_txt_p = {k: float(v.item()) if hasattr(v, 'item') else float(v) for k, v in pos_txt_p.items()}
+                    img_p = {k: float(v.item()) if hasattr(v, 'item') else float(v) for k, v in img_p.items()}
+                    pos_txt_p.update(img_p)
+                    # Assemble frames
+                    if self.meas_method == 'compute_uncompute':
+                        qc_pos = self._compute_uncompute(qc_pos_txt, qc_img, pos_out_q)
+                    elif self.meas_method == 'destructive_swap':
+                        qc_pos = self._destructive_swap(qc_pos_txt, qc_img, pos_out_q)
+    
+                    qc_pos.metadata = {"output_qubits": pos_out_q, "2q_gates_raw": qc_pos.num_nonlocal_gates(), "einsum": pos_einsum}
 
-                qc_pos_txt.assign_parameters(pos_txt_p, inplace=True)
-                qc_neg_txt.assign_parameters(neg_txt_p, inplace=True)
-                if img_p: qc_img.assign_parameters(img_p, inplace=True)
+                    templates_dict_pos[pos_einsum] = {
+                        "template" : qc_pos,
+                        "params" : [pos_txt_p],
+                        "og_pos" : [idx]
+                    }
 
-                # Assemble frames
-                if self.meas_method == 'compute_uncompute':
-                    qc_pos = self._compute_uncompute(qc_pos_txt, qc_img, pos_out_q)
-                    qc_neg = self._compute_uncompute(qc_neg_txt, qc_img, neg_out_q)
-                elif self.meas_method == 'destructive_swap':
-                    qc_pos = self._destructive_swap(qc_pos_txt, qc_img, pos_out_q)
-                    qc_neg = self._destructive_swap(qc_neg_txt, qc_img, neg_out_q)
 
-                qc_pos.metadata = {"output_qubits": pos_out_q, "2q_gates_raw": qc_pos.num_nonlocal_gates()}
-                qc_neg.metadata = {"output_qubits": neg_out_q, "2q_gates_raw": qc_neg.num_nonlocal_gates()}
-                raw_pos_circs.append(qc_pos)
-                raw_neg_circs.append(qc_neg)
-                
+                if templates_dict_neg.get(neg_einsum, None):
+                    neg_txt_p = tn2params(neg_wires, txt_params)
+                    neg_txt_p = {k: float(v.item()) if hasattr(v, 'item') else float(v) for k, v in neg_txt_p.items()}
+
+                    img_vars = img_params | image_model.encode_features(image)
+                    img_p = tn2params(image_model.gate_arr, img_vars, img=True)
+                    img_p = {k: float(v.item()) if hasattr(v, 'item') else float(v) for k, v in img_p.items()}
+                    neg_txt_p.update(img_p)
+                    templates_dict_neg[neg_einsum]["params"].append(neg_txt_p)
+                    templates_dict_neg[neg_einsum]["og_pos"].append(idx)
+
+                else:
+
+                    qc_neg_txt, neg_out_q, neg_txt_p = tn2qiskit(
+                        einsum2interleaved(neg_einsum), neg_wires, txt_params, out_q=self.out_q, meas_output=False
+                    )
+
+                    if qc_neg_txt.num_qubits > self.qlimit:
+                        failed_circuits += 1
+                        templates_dict_pos[pos_einsum]["params"].pop(-1)
+                        templates_dict_pos[pos_einsum]["og_pos"].pop(-1)
+                        continue
+
+                    img_vars = img_params | image_model.encode_features(image)
+                    in_idx, out_idx = einsum2interleaved(image_model.einsum_expr.replace('b', ''))
+                    qc_img, _, img_p = tn2qiskit([in_idx, out_idx], image_model.gate_arr, img_vars, out_q=self.out_q, meas_output=False, img=True)
+
+                    neg_txt_p = {k: float(v.item()) if hasattr(v, 'item') else float(v) for k, v in neg_txt_p.items()}
+                    img_p = {k: float(v.item()) if hasattr(v, 'item') else float(v) for k, v in img_p.items()}
+                    neg_txt_p.update(img_p)
+                    # Assemble frames
+                    if self.meas_method == 'compute_uncompute':
+                        qc_neg = self._compute_uncompute(qc_neg_txt, qc_img, neg_out_q)
+                    elif self.meas_method == 'destructive_swap':
+                        qc_neg = self._destructive_swap(qc_neg_txt, qc_img, neg_out_q)
+    
+                    qc_neg.metadata = {"output_qubits": neg_out_q, "2q_gates_raw": qc_neg.num_nonlocal_gates(), "einsum": neg_einsum}
+
+                    templates_dict_neg[neg_einsum] = {
+                        "template" : qc_neg,
+                        "params" : [neg_txt_p],
+                        "og_pos" : [idx]
+                    }
+
             except Exception as e:
                 if isinstance(e, KeyError):
                     print(f"\n[DEBUG] KeyError on index {idx}. Available keys in sample: {list(sample.keys())}")
                 print(f" Error compiling circuit pair at index {idx}: {e}")
                 failed_circuits += 1
         
-        print(f" Compiled {len(raw_pos_circs)} circuit pairs | Dropped {failed_circuits} samples.")
-        pos_circs = self.transpile(raw_pos_circs, batch_size=256, optimization_level=opt_lvl)
-        neg_circs = self.transpile(raw_neg_circs, batch_size=256, optimization_level=opt_lvl)
+        print(f" Compiled {data_size} circuit pairs | Dropped {failed_circuits} samples.")
+        pos_templates = self.transpile(templates_dict_pos, optimization_level=opt_lvl)
+        neg_templates = self.transpile(templates_dict_neg, optimization_level=opt_lvl)
 
-        return pos_circs, neg_circs
+        return pos_templates, neg_templates
 
     def _strip_clbits(self, qc):
         if qc.num_clbits == 0:
@@ -258,29 +302,37 @@ class Emulator:
         self.meas_method = self.config.get('emulate', {}).get('measurement_method', 'compute_uncompute')
         self.dataset_name = config['dataset']['name']
         self.experiment_name = gen_id(config)
+        self.sampler = Sampler(self.backend)
 
     def shot_estimation(self, nq_out, nq_ps=0, resolution=50):
         raw_shots = resolution * max(nq_ps, 1) * (2 ** nq_out)
         self.shots = min(int(math.ceil(raw_shots)), 1_000_000)
 
-    def run_circuit(self, qc_array, shots=None, batch_size=24):
-        result_array = []
-        chunks = [qc_array[i:i + batch_size] for i in range(0, len(qc_array), batch_size)]
+    def run_circuit(self, templates_dic, shots=None, batch_size=24):
+        num_circuits = sum(len(info["og_pos"]) for info in templates_dic.values())
+        result_array = [None] * num_circuits
 
-        for chunk in tqdm(chunks, desc="Running Circuits"):
-            job = self.backend.run(chunk, shots=shots)
-            result = job.result()
-            for i, qc in enumerate(chunk):
-                counts = result.get_counts(i)
-                
-                if self.meas_method == "compute_uncompute":
-                    fidelity = self._eval_compute_uncompute(qc, counts)
-                elif self.meas_method == "destructive_swap":
-                    fidelity = self._eval_destructive_swap(qc, counts)
-                else:
-                    raise ValueError(f"Unknown measurement method: {self.meas_method}")
-                result_array.append(fidelity)
-            # print(f" Batch of {len(chunk)} circuits executed. Current fidelity results: {np.average(result_array[-len(chunk):]):.4f}")
+        for info_dict in templates_dic.values():
+            qc = info_dict["template"]
+            names = [p.name for p in qc.parameters]
+            all_params = np.array([[{k.name: v for k, v in d.items()}[n] for n in names] for d in info_dict["params"]], dtype=float)
+
+            chunks = [all_params[i:i + batch_size] for i in range(0, len(info_dict["params"]), batch_size)]
+            chunks_idx = [info_dict["og_pos"][i:i + batch_size] for i in range(0, len(info_dict["params"]), batch_size)]
+
+            for chunk, idxs in tqdm(zip(chunks,chunks_idx), desc="Running Circuits"):
+                job = self.sampler.run([(info_dict["template"], chunk)], shots=shots)
+                result = job.result()[0].join_data() 
+                for i in range(len(chunk)):
+                    counts = result.get_counts(i)
+                    
+                    if self.meas_method == "compute_uncompute":
+                        fidelity = self._eval_compute_uncompute(qc, counts)
+                    elif self.meas_method == "destructive_swap":
+                        fidelity = self._eval_destructive_swap(qc, counts)
+                    else:
+                        raise ValueError(f"Unknown measurement method: {self.meas_method}")
+                    result_array[idxs[i]] = fidelity
         return torch.tensor(result_array, dtype=torch.float32)
     
     def _eval_compute_uncompute(self, qc, counts):
@@ -416,15 +468,31 @@ class Emulator:
             if save_margins:
                 pos_fids = np.array(pos_raw)
                 neg_fids = np.array(neg_raw)
+
+                num_circuits = sum(len(info["og_pos"]) for info in pos_circs.values())
+                num_qubits = [None] * num_circuits
+                num_2q_gates = [None] * num_circuits
+                num_2q_gates_raw = [None] * num_circuits
+
+                for info in pos_circs.values():
+                    template = info["template"]
+                    temp_num_qubits = template.num_qubits
+                    temp_2q_gates = template.num_nonlocal_gates()
+                    temp_2q_gates_raw = template.metadata["2q_gates_raw"]
+                    for idx in info["og_pos"]:
+                        num_qubits[idx] = temp_num_qubits
+                        num_2q_gates[idx] = temp_2q_gates
+                        num_2q_gates_raw[idx] = temp_2q_gates_raw
+
                 margins = {
                 "pos_score": pos_fids,
                 "neg_score": neg_fids,
                 "margin": pos_fids - neg_fids,
                 "measurement_method": self.meas_method,
                 "discard": self.discard,
-                "num_qubits": np.array([len(qc.layout.initial_index_layout(filter_ancillas=True)) for qc in pos_circs]),
-                "2q_gates": np.array([qc.num_nonlocal_gates() for qc in pos_circs]),
-                "2q_gates_raw": np.array([qc.metadata["2q_gates_raw"] for qc in pos_circs]),
+                "num_qubits": num_qubits,
+                "2q_gates": num_2q_gates,
+                "2q_gates_raw": num_2q_gates_raw,
                 }            
 
                 from random import randint

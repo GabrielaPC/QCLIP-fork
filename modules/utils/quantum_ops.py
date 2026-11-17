@@ -52,7 +52,7 @@ def amplitude_encoding(vector):
 
     return state_vector
 
-def tn2qiskit(einsum_expr, gate_arr, param_dict={}, out_q=None, meas_output=True):
+def tn2qiskit(einsum_expr, gate_arr, param_dict={}, out_q=None, meas_output=True, img=False):
     if isinstance(einsum_expr, str):
         lhs, rhs = einsum_expr.split('->')
         input_indices = [list(sub.replace('$', '')) for sub in lhs.split(',')]
@@ -67,9 +67,9 @@ def tn2qiskit(einsum_expr, gate_arr, param_dict={}, out_q=None, meas_output=True
 
     wire2q = defaultdict(list)
     qcounter = 0
-    name2param = {}
     qiskit_param_dict = {}
 
+    name_idx = 0
     for idx_arr, gate in zip(input_indices, gate_arr):
         if gate['op_type'] == '0':
             wire_name = idx_arr[0]
@@ -89,11 +89,10 @@ def tn2qiskit(einsum_expr, gate_arr, param_dict={}, out_q=None, meas_output=True
             if gate['name'] is None:
                 gate_func(*q_targets)
             else:
-                if gate['name'] in name2param:
-                    param = name2param[gate['name']]
-                else:
-                    param = Parameter(gate['name'])
-                    name2param[gate['name']] = param
+                new_gate_name = f"img_param_{name_idx}" if img else f"txt_param_{name_idx}"  # changing parameter name to make uniform across all circuits with the same template
+                param = Parameter(new_gate_name)
+
+                name_idx +=1
                 gate_func(param, *q_targets)
 
                 if gate['name'] not in param_dict:
@@ -125,3 +124,23 @@ def tn2qiskit(einsum_expr, gate_arr, param_dict={}, out_q=None, meas_output=True
             output_qubits.append(q_out)
     
     return qc, output_qubits, qiskit_param_dict
+
+
+
+def tn2params(gate_arr, param_dict={}, img=False):
+    qiskit_param_dict = {}
+
+    name_idx = 0
+    for gate in  gate_arr:
+        if gate['name'] is not None:
+            
+            new_gate_name = f"img_param_{name_idx}" if img else f"txt_param_{name_idx}"  # changing parameter name to make uniform across all circuits with the same template
+            param = Parameter(new_gate_name)
+
+            name_idx +=1
+            if gate['name'] not in param_dict:
+                qiskit_param_dict[param] = np.random.rand() * 2 * np.pi
+            else:
+                qiskit_param_dict[param] = param_dict[gate['name']]
+
+    return qiskit_param_dict

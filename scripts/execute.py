@@ -73,17 +73,20 @@ def main():
     else:
         provider = ProviderManager(config, backend_manager.backend)
 
-    max_nq = max(qc.num_qubits for qc in pos_circs + neg_circs)
-    nq_out = config['embedding_qubits']
-    if config['emulate'].get("shots", 0) == 0:
-        provider.shot_estimation(nq_out, max_nq - nq_out, resolution=config['emulate']['resolution'])
+    # max_nq = max(qc.num_qubits for qc in pos_circs + neg_circs)
+    # nq_out = config['embedding_qubits']
+    # if config['emulate'].get("shots", 0) == 0:
+    #     provider.shot_estimation(nq_out, max_nq - nq_out, resolution=config['emulate']['resolution'])
     print(f" Executing quantum states across {len(pos_circs)} pairs with {provider.shots} shot resolution")
 
     circs = []
 
-    for i in range(len(pos_circs)):
-        circs.append(pos_circs[i])
-        circs.append(neg_circs[i])
+    if provider_name == "IBM":
+        circs = [pos_circs, neg_circs]
+    else:
+        for i in range(len(pos_circs)):
+            circs.append(pos_circs[i])
+            circs.append(neg_circs[i])
         
     provider.submit_job(circs)
 

@@ -22,32 +22,32 @@ def main():
     log_phase("Evaluation Environment")
     print(f" Target Device   : {DEV} ")
 
-    # log_phase("Instantiating Architecture")
-    # ansatz, image_model, text_model, _ = build_experiment(config, DEV)
+    log_phase("Instantiating Architecture")
+    ansatz, image_model, text_model, _ = build_experiment(config, DEV)
 
-    # data_engine = DataEngine(config, ansatz, DEV)
-    # compiled_train = data_engine.compile_text('train')
-    # compiled_val = data_engine.compile_text('val')
-    # emulation_set = config['emulate']['set']
-    # compiled_eval = data_engine.compile_text(emulation_set)
-    # einsum_data = data_engine.describe_einsum(text_model, compiled_eval, return_metrics=True)
-    # if config['emulate']['measurement_method'] == 'compute_uncompute':
-    #     qlimit = einsum_data['max'][0] # (einsum_data['max'][0] + einsum_data['avg'][0]) // 2
-    # else:
-    #     qlimit = einsum_data['max'][0] + config['embedding_qubits']
+    data_engine = DataEngine(config, ansatz, DEV)
+    compiled_train = data_engine.compile_text('train')
+    compiled_val = data_engine.compile_text('val')
+    emulation_set = config['emulate']['set']
+    compiled_eval = data_engine.compile_text(emulation_set)
+    einsum_data = data_engine.describe_einsum(text_model, compiled_eval, return_metrics=True)
+    if config['emulate']['measurement_method'] == 'compute_uncompute':
+        qlimit = einsum_data['max'][0] # (einsum_data['max'][0] + einsum_data['avg'][0]) // 2
+    else:
+        qlimit = einsum_data['max'][0] + config['embedding_qubits']
 
-    # log_phase("Restoring Dynamic Parameter Spaces")
-    # data_engine.text_init(text_model, pd.concat([compiled_train, compiled_val], ignore_index=True))
-    # data_engine.image_init(image_model)
+    log_phase("Restoring Dynamic Parameter Spaces")
+    data_engine.text_init(text_model, pd.concat([compiled_train, compiled_val], ignore_index=True))
+    data_engine.image_init(image_model)
 
-    # log_phase("Loading Model Checkpoint Weights")
+    log_phase("Loading Model Checkpoint Weights")
     # if args.checkpoint is not None:
     #     checkpoint_path = Path(args.checkpoint)
     #     checkpoint = CheckpointManager.load_model(checkpoint_path, image_model, text_model, DEV)
     #     print(f" Recovered from ({checkpoint_path.name}) Epoch: {checkpoint.get('epoch', 'N/A')} | Historical Loss: {checkpoint.get('train_loss', 'N/A')}")
 
-    # image_model.eval()
-    # text_model.eval()
+    image_model.eval()
+    text_model.eval()
 
     provider_name = job_info.get("backend")
 
@@ -70,7 +70,9 @@ def main():
             provider = IBMProviderManager(config, backend_manager.backend, job_info)
     else:
         provider = ProviderManager(config, backend_manager.backend, job_info)
-        
+
+
+    
     data = provider.run_experiment(job_info)
 
     log_phase("Benchmark Emulation Results")

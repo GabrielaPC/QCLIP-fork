@@ -47,7 +47,7 @@ def main():
 
     image_model.eval()
     text_model.eval()
-    backend_manager = BackendManager(config, qlimit)
+    backend_manager = BackendManager(config, qlimit, hardware_profile= IQMFakeAphrodite())
 
     log_phase("Extracting Parameter Angle Maps")
     eval_dataset = data_engine.get_dataset(compiled_eval, emulation_set)
@@ -56,10 +56,10 @@ def main():
     # 8. Execution and metric compiling
     log_phase("Executing Emulator Engine Pipeline")
     emulator = Emulator(config, backend_manager.backend)
-    max_nq = max(qc.num_qubits for qc in pos_circs + neg_circs)
-    nq_out = config['embedding_qubits']
-    emulator.shot_estimation(nq_out, max_nq - nq_out, resolution=config['emulate']['resolution'])
-    # emulator.shots = 700
+    # max_nq = max(qc.num_qubits for qc in pos_circs + neg_circs)
+    # nq_out = config['embedding_qubits']
+    # emulator.shot_estimation(nq_out, max_nq - nq_out, resolution=config['emulate']['resolution'])
+    emulator.shots = 700
     print(f" Simulating quantum states across {len(pos_circs)} pairs with {emulator.shots} shot resolution")
     
     num_runs = config['emulate'].get('num_runs', 5)
