@@ -612,7 +612,7 @@ class ProviderManager:
                 # "2q_gates_raw": np.array([qc.metadata["2q_gates_raw"] for qc in pos_circs]),
                 # "num_qubits": np.array([len(qc.layout.initial_index_layout(filter_ancillas=True)) for qc in pos_circs]),
                 "num_qubits": np.array([qc.num_qubits for qc in pos_circs]),
-                "provider": self.config["backend"],
+                "provider": job_info.get("backend"),
                 "measurement_method": job_info.get('measurement_method', 'compute_uncompute'),
                 "discard": job_info['discard']
             }            
@@ -638,7 +638,6 @@ class IonQProviderManager(ProviderManager):
 
     def _get_results(self, job_id):
         job = self.backend.retrieve_job(job_id)
-        print(job.compiled_circuit())
         return job.result().get_counts()
     
     def _get_counts(self, results, idx):
