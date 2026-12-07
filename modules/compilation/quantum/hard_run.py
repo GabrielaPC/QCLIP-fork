@@ -314,7 +314,7 @@ class IQMBackendManager(ProviderBackendManager):
                                                             self.coupling_map.reduce(mapping=layouts[0]),
                                                             qiskit_optim_level = optimization_level
                                                             )
-            transpiled_circs.append(transp_circuit)
+            transpiled_circs.append(transp_circuit[0])
         
         # for chunk in tqdm(chunks, desc="Transpiling", unit="batch"):
         #     transpiled_chunk = transpile(
